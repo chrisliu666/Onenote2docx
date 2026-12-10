@@ -3,13 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OneNote 导出 DOCX 离线批量排版器</title>
+  <title>OneNote 导出 DOCX 离线批量排版与 PDF 导出器</title>
   <!-- 引用同级目录下的本地 JSZip 库，实现 100% 断网离线运行 -->
   <script src="./jszip.min.js"></script>
   <style>
     :root {
       --primary: #2563eb;
       --primary-hover: #1d4ed8;
+      --pdf-color: #dc2626;
+      --pdf-hover: #b91c1c;
       --bg: #f8fafc;
       --card: #ffffff;
       --text: #1e293b;
@@ -153,11 +155,16 @@
       overflow-y: auto;
       white-space: pre-line;
     }
-    .btn-download {
+    .action-bar {
       display: none;
       margin-top: 16px;
-      width: 100%;
-      padding: 12px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .btn-download {
+      flex: 2;
+      min-width: 240px;
+      padding: 12px 16px;
       background: var(--primary);
       color: #fff;
       border: none;
@@ -167,11 +174,34 @@
       cursor: pointer;
     }
     .btn-download:hover { background: var(--primary-hover); }
+    .btn-pdf-script {
+      flex: 1;
+      min-width: 220px;
+      padding: 12px 16px;
+      background: var(--pdf-color);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-pdf-script:hover { background: var(--pdf-hover); }
+    .pdf-guide {
+      display: none;
+      margin-top: 14px;
+      padding: 14px 16px;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 8px;
+      font-size: 13px;
+      color: #78350f;
+    }
   </style>
 </head>
 <body>
   <div class="container">
-    <h1>OneNote 导出 DOCX 批量排版器 <span class="badge">100% 离线 · 支持多文件打包</span></h1>
+    <h1>OneNote 导出 DOCX 批量排版器 <span class="badge">100% 离线 · 支持直出带书签 PDF</span></h1>
     <p class="subtitle">所有解析、排版重构与 ZIP 打包均在本地浏览器内存完成，断网可用，零数据外传。</p>
 
     <div class="env-warning" id="envWarning">
@@ -213,7 +243,7 @@
 
     <div class="drop-zone" id="dropZone">
       <div class="drop-title">将多个分区 .docx 文件或整个文件夹拖放到此处</div>
-      <div class="drop-hint">自动批处理：原标题转标题1 + 段前分页 + 正文统一字体字号 + 大图等宽 + 表格全框线 + 清理空白页</div>
+      <div class="drop-hint">自动批处理：原标题转标题1 + 段前分页 + 正文统一字体字号 + 大图等宽 + 首图同页适配 + 表格全框线 + 清理空白页</div>
       <div class="btn-group">
         <button type="button" class="btn-secondary" id="selectFilesBtn">选择多个 DOCX 文件</button>
         <button type="button" class="btn-secondary" id="selectFolderBtn">选择整个文件夹</button>
@@ -229,7 +259,17 @@
     </div>
 
     <div class="log-box" id="logBox"></div>
-    <button class="btn-download" id="downloadBtn">下载处理结果</button>
+
+    <div class="action-bar" id="actionBar">
+      <button class="btn-download" id="downloadBtn">下载排版后的文档</button>
+      <button class="btn-pdf-script" id="downloadPdfScriptBtn">下载一键转带书签 PDF 脚本 (.bat)</button>
+    </div>
+
+    <div class="pdf-guide" id="pdfGuide">
+      <strong>💡 一键批量导出带目录书签 PDF 方法（Windows 适用）：</strong><br />
+      1. 将下载的已排版 <code>.docx</code> 文件与 <code>一键批量转带书签PDF.bat</code> 放在<strong>同一个文件夹</strong>里。<br />
+      2. 双击运行 <code>一键批量转带书签PDF.bat</code>，它会自动调用本地 Word 在后台把当前文件夹内所有 <code>.docx</code> 转为原生 PDF，并自动将所有「标题 1」生成左侧可点击的 PDF 书签目录。
+    </div>
   </div>
 
   <script>
@@ -241,7 +281,7 @@
 
     const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     const WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
-    const MIN_IMG_EMU = 3 * 360000; // 默认忽略宽度小于 3 厘米的小图标
+    const MIN_IMG_EMU = 3 * 360000;
 
     const dropZone = document.getElementById("dropZone");
     const fileInput = document.getElementById("fileInput");
@@ -251,7 +291,10 @@
     const progressWrap = document.getElementById("progressWrap");
     const progressFill = document.getElementById("progressFill");
     const logBox = document.getElementById("logBox");
+    const actionBar = document.getElementById("actionBar");
     const downloadBtn = document.getElementById("downloadBtn");
+    const downloadPdfScriptBtn = document.getElementById("downloadPdfScriptBtn");
+    const pdfGuide = document.getElementById("pdfGuide");
 
     let finalBlob = null;
     let finalFilename = "formatted.zip";
@@ -289,13 +332,53 @@
 
     downloadBtn.addEventListener("click", () => {
       if (!finalBlob) return;
-      const url = URL.createObjectURL(finalBlob);
+      triggerDownload(finalBlob, finalFilename);
+    });
+
+    downloadPdfScriptBtn.addEventListener("click", () => {
+      const batContent = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "title OneNote DOCX 批量导出带书签 PDF",
+        "echo 正在启动本地 Word 引擎批量转换当前文件夹下的 DOCX 为带书签 PDF...",
+        "echo 请勿在转换期间强行关闭后台进程，转换完成后会自动提示。",
+        "echo.",
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command ^",
+        "  \"$dir = (Get-Location).Path; ^",
+        "   $files = Get-ChildItem -Path $dir -Filter '*.docx' | Where-Object { $_.Name -notlike '~$*' }; ^",
+        "   if ($files.Count -eq 0) { Write-Host '未找到可转换的 .docx 文件！' -ForegroundColor Red; exit 1 }; ^",
+        "   try { $word = New-Object -ComObject Word.Application } catch { Write-Host '未检测到本地安装的 Microsoft Word！' -ForegroundColor Red; exit 1 }; ^",
+        "   $word.Visible = $false; ^",
+        "   $word.DisplayAlerts = 0; ^",
+        "   $count = 0; ^",
+        "   foreach ($f in $files) { ^",
+        "     $pdfPath = [System.IO.Path]::ChangeExtension($f.FullName, '.pdf'); ^",
+        "     Write-Host ('正在转换: ' + $f.Name + ' -> ' + [System.IO.Path]::GetFileName($pdfPath)); ^",
+        "     $doc = $word.Documents.Open($f.FullName, $false, $true); ^",
+        "     $doc.ExportAsFixedFormat($pdfPath, 17, $false, 0, 0, 1, 1, 0, $true, $true, 1, $true, $true, $false); ^",
+        "     $doc.Close($false); ^",
+        "     $count++; ^",
+        "   }; ^",
+        "   $word.Quit(); ^",
+        "   [System.Runtime.Interopservices.Marshal]::ReleaseComObject($word) | Out-Null; ^",
+        "   Write-Host ('转换完成！共生成 ' + $count + ' 份带目录书签的 PDF。') -ForegroundColor Green\"",
+        "echo.",
+        "pause"
+      ].join("\r\n");
+
+      const batBlob = new Blob([batContent], { type: "application/bat" });
+      triggerDownload(batBlob, "一键批量转带书签PDF.bat");
+      pdfGuide.style.display = "block";
+    });
+
+    function triggerDownload(blob, filename) {
+      const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = finalFilename;
+      a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
-    });
+    }
 
     async function extractFilesFromDataTransfer(dataTransfer) {
       const items = dataTransfer.items;
@@ -345,24 +428,25 @@
 
     function ensureHeading1Style(stylesDoc) {
       const stylesRoot = stylesDoc.documentElement;
-      const existing = Array.from(stylesDoc.getElementsByTagNameNS(W_NS, "style"))
+      let style = Array.from(stylesDoc.getElementsByTagNameNS(W_NS, "style"))
         .find(s => s.getAttributeNS(W_NS, "styleId") === "Heading1");
-      if (existing) return;
 
-      const style = createWEl(stylesDoc, "style", { type: "paragraph", styleId: "Heading1" });
-      style.appendChild(createWEl(stylesDoc, "name", { val: "heading 1" }));
-      style.appendChild(createWEl(stylesDoc, "basedOn", { val: "Normal" }));
-      style.appendChild(createWEl(stylesDoc, "next", { val: "Normal" }));
-      style.appendChild(createWEl(stylesDoc, "qFormat"));
+      if (!style) {
+        style = createWEl(stylesDoc, "style", { type: "paragraph", styleId: "Heading1" });
+        style.appendChild(createWEl(stylesDoc, "name", { val: "heading 1" }));
+        style.appendChild(createWEl(stylesDoc, "basedOn", { val: "Normal" }));
+        style.appendChild(createWEl(stylesDoc, "next", { val: "Normal" }));
+        style.appendChild(createWEl(stylesDoc, "qFormat"));
+        stylesRoot.appendChild(style);
+      }
 
-      const pPr = createWEl(stylesDoc, "pPr");
-      pPr.appendChild(createWEl(stylesDoc, "keepNext"));
-      pPr.appendChild(createWEl(stylesDoc, "keepLines"));
-      pPr.appendChild(createWEl(stylesDoc, "pageBreakBefore"));
-      pPr.appendChild(createWEl(stylesDoc, "outlineLvl", { val: "0" }));
-      style.appendChild(pPr);
+      const pPr = getOrCreateChild(stylesDoc, style, "pPr");
+      if (!pPr.getElementsByTagNameNS(W_NS, "keepNext")[0]) pPr.appendChild(createWEl(stylesDoc, "keepNext"));
+      if (!pPr.getElementsByTagNameNS(W_NS, "keepLines")[0]) pPr.appendChild(createWEl(stylesDoc, "keepLines"));
+      if (!pPr.getElementsByTagNameNS(W_NS, "pageBreakBefore")[0]) pPr.appendChild(createWEl(stylesDoc, "pageBreakBefore"));
 
-      stylesRoot.appendChild(style);
+      const outlineLvl = getOrCreateChild(stylesDoc, pPr, "outlineLvl");
+      outlineLvl.setAttributeNS(W_NS, "w:val", "0");
     }
 
     function updateNormalStyleFont(stylesDoc, targetFont, bodyHalfPt) {
@@ -412,7 +496,6 @@
       const parser = new DOMParser();
       const xmlDoc = parser.parseFromString(docXmlStr, "application/xml");
 
-      // 0. 补充 Heading1 样式表并更新全局默认正文字体/字号
       const stylesFile = zip.file("word/styles.xml");
       if (stylesFile) {
         const stylesStr = await stylesFile.async("string");
@@ -422,14 +505,20 @@
         zip.file("word/styles.xml", new XMLSerializer().serializeToString(stylesDoc));
       }
 
-      // 计算正文可用宽度（1 twip = 635 EMU）
+      // 计算正文可用宽度与可用高度（1 twip = 635 EMU）
       const sectPr = xmlDoc.getElementsByTagNameNS(W_NS, "sectPr")[0];
       const pgSz = sectPr?.getElementsByTagNameNS(W_NS, "pgSz")[0];
       const pgMar = sectPr?.getElementsByTagNameNS(W_NS, "pgMar")[0];
       const pageW = parseInt(pgSz?.getAttributeNS(W_NS, "w") || "11906", 10);
+      const pageH = parseInt(pgSz?.getAttributeNS(W_NS, "h") || "16838", 10);
       const leftM = parseInt(pgMar?.getAttributeNS(W_NS, "left") || "1800", 10);
       const rightM = parseInt(pgMar?.getAttributeNS(W_NS, "right") || "1800", 10);
+      const topM = parseInt(pgMar?.getAttributeNS(W_NS, "top") || "1440", 10);
+      const bottomM = parseInt(pgMar?.getAttributeNS(W_NS, "bottom") || "1440", 10);
+
       const contentWidthEmu = (pageW - leftM - rightM) * 635;
+      const contentHeightEmu = (pageH - topM - bottomM) * 635;
+      const maxFirstImgHeightEmu = Math.round(contentHeightEmu * 0.68);
 
       const stats = { headings: 0, bodyRuns: 0, images: 0, tables: 0, breaks: 0 };
 
@@ -469,6 +558,12 @@
           if (!pPr.getElementsByTagNameNS(W_NS, "pageBreakBefore")[0]) {
             pPr.appendChild(createWEl(xmlDoc, "pageBreakBefore"));
           }
+          if (!pPr.getElementsByTagNameNS(W_NS, "keepNext")[0]) {
+            pPr.appendChild(createWEl(xmlDoc, "keepNext"));
+          }
+          const outlineLvl = getOrCreateChild(xmlDoc, pPr, "outlineLvl");
+          outlineLvl.setAttributeNS(W_NS, "w:val", "0");
+
           stats.headings++;
         } else {
           runs.forEach(r => {
@@ -512,19 +607,55 @@
         }
       }
 
-      // 4. 大图（>= 3cm）等比缩放至页面正文等宽
+      // 标记每个标题后紧跟的首张图片，便于控制高度使其尽量与标题同页
+      const firstImageAfterHeadingSet = new Set();
+      let waitingFirstImgAfterHeading = false;
+
+      for (const p of paragraphs) {
+        const isH1 = Array.from(p.getElementsByTagNameNS(W_NS, "pStyle")).some(
+          st => st.getAttributeNS(W_NS, "val") === "Heading1"
+        );
+        if (isH1) {
+          waitingFirstImgAfterHeading = true;
+          continue;
+        }
+
+        const drawings = Array.from(p.getElementsByTagNameNS(W_NS, "drawing"));
+        const textLen = p.textContent.trim().length;
+
+        if (waitingFirstImgAfterHeading && drawings.length > 0) {
+          const ext = drawings[0].getElementsByTagNameNS(WP_NS, "extent")[0];
+          if (ext) {
+            firstImageAfterHeadingSet.add(ext);
+          }
+          waitingFirstImgAfterHeading = false;
+        } else if (textLen > 0 && drawings.length === 0) {
+          waitingFirstImgAfterHeading = false;
+        }
+      }
+
+      // 4. 大图（>= 3cm）等比缩放；标题后首张图片额外限制高度以便同页显示
       const extents = Array.from(xmlDoc.getElementsByTagNameNS(WP_NS, "extent"));
       extents.forEach(ext => {
         const cx = parseInt(ext.getAttribute("cx") || "0", 10);
         const cy = parseInt(ext.getAttribute("cy") || "0", 10);
         if (cx >= MIN_IMG_EMU && cy > 0) {
-          const newCy = Math.round(cy * (contentWidthEmu / cx));
-          ext.setAttribute("cx", String(contentWidthEmu));
+          const scale = contentWidthEmu / cx;
+          let newCx = contentWidthEmu;
+          let newCy = Math.round(cy * scale);
+
+          if (firstImageAfterHeadingSet.has(ext) && newCy > maxFirstImgHeightEmu) {
+            const heightScale = maxFirstImgHeightEmu / newCy;
+            newCx = Math.round(newCx * heightScale);
+            newCy = maxFirstImgHeightEmu;
+          }
+
+          ext.setAttribute("cx", String(newCx));
           ext.setAttribute("cy", String(newCy));
 
           const aExts = ext.parentNode.getElementsByTagName("a:ext");
           for (const aExt of aExts) {
-            aExt.setAttribute("cx", String(contentWidthEmu));
+            aExt.setAttribute("cx", String(newCx));
             aExt.setAttribute("cy", String(newCy));
           }
           stats.images++;
@@ -584,7 +715,8 @@
       progressWrap.style.display = "block";
       progressFill.style.width = "0%";
       logBox.style.display = "block";
-      downloadBtn.style.display = "none";
+      actionBar.style.display = "none";
+      pdfGuide.style.display = "none";
       logBox.textContent = `发现 ${docxFiles.length} 个 DOCX 文档，开始本地批量处理...\n`;
 
       const batchZip = new JSZip();
@@ -638,7 +770,7 @@
         finalBlob = new Blob([singleDocBuffer], {
           type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         });
-        downloadBtn.textContent = `下载排版后的文档（${finalFilename}）`;
+        downloadBtn.textContent = `下载排版后的 DOCX（${finalFilename}）`;
       } else {
         logBox.textContent += `\n正在内存中生成批量 ZIP 压缩包...`;
         finalBlob = await batchZip.generateAsync({
@@ -648,7 +780,7 @@
         });
         const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, "");
         finalFilename = `OneNote_批量已排版_${dateTag}.zip`;
-        downloadBtn.textContent = `打包下载全部 ${successCount} 个已排版文档（${finalFilename}）`;
+        downloadBtn.textContent = `打包下载全部 ${successCount} 个 DOCX（${finalFilename}）`;
       }
 
       logBox.textContent +=
@@ -659,7 +791,7 @@
         `• 累计缩放页面等宽大图：${totalStats.images} 张\n` +
         `• 累计添加 0.5 磅全框线表格：${totalStats.tables} 个`;
 
-      downloadBtn.style.display = "block";
+      actionBar.style.display = "flex";
     }
   </script>
 </body>
