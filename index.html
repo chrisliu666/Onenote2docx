@@ -3,15 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OneNote 导出 DOCX 离线批量排版与 PDF 导出器</title>
+  <title>OneNote 导出 DOCX 离线批量排版器</title>
   <!-- 引用同级目录下的本地 JSZip 库，实现 100% 断网离线运行 -->
   <script src="./jszip.min.js"></script>
   <style>
     :root {
       --primary: #2563eb;
       --primary-hover: #1d4ed8;
-      --pdf-color: #dc2626;
-      --pdf-hover: #b91c1c;
       --bg: #f8fafc;
       --card: #ffffff;
       --text: #1e293b;
@@ -155,16 +153,11 @@
       overflow-y: auto;
       white-space: pre-line;
     }
-    .action-bar {
+    .btn-download {
       display: none;
       margin-top: 16px;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-    .btn-download {
-      flex: 2;
-      min-width: 240px;
-      padding: 12px 16px;
+      width: 100%;
+      padding: 12px;
       background: var(--primary);
       color: #fff;
       border: none;
@@ -174,34 +167,11 @@
       cursor: pointer;
     }
     .btn-download:hover { background: var(--primary-hover); }
-    .btn-pdf-script {
-      flex: 1;
-      min-width: 220px;
-      padding: 12px 16px;
-      background: var(--pdf-color);
-      color: #fff;
-      border: none;
-      border-radius: 8px;
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .btn-pdf-script:hover { background: var(--pdf-hover); }
-    .pdf-guide {
-      display: none;
-      margin-top: 14px;
-      padding: 14px 16px;
-      background: #fffbeb;
-      border: 1px solid #fde68a;
-      border-radius: 8px;
-      font-size: 13px;
-      color: #78350f;
-    }
   </style>
 </head>
 <body>
   <div class="container">
-    <h1>OneNote 导出 DOCX 批量排版器 <span class="badge">100% 离线 · 支持直出带书签 PDF</span></h1>
+    <h1>OneNote 导出 DOCX 批量排版器 <span class="badge">100% 离线 · 支持多文件打包</span></h1>
     <p class="subtitle">所有解析、排版重构与 ZIP 打包均在本地浏览器内存完成，断网可用，零数据外传。</p>
 
     <div class="env-warning" id="envWarning">
@@ -243,7 +213,7 @@
 
     <div class="drop-zone" id="dropZone">
       <div class="drop-title">将多个分区 .docx 文件或整个文件夹拖放到此处</div>
-      <div class="drop-hint">自动批处理：原标题转标题1 + 段前分页 + 正文统一字体字号 + 大图等宽 + 首图同页适配 + 表格全框线 + 清理空白页</div>
+      <div class="drop-hint">自动批处理：原标题转标题1 + 段前分页 + 正文统一字体字号 + 大图等宽 + 标题后超页长图按高度缩到同页居中（不强制等宽） + 表格全框线 + 清理空白页</div>
       <div class="btn-group">
         <button type="button" class="btn-secondary" id="selectFilesBtn">选择多个 DOCX 文件</button>
         <button type="button" class="btn-secondary" id="selectFolderBtn">选择整个文件夹</button>
@@ -259,17 +229,7 @@
     </div>
 
     <div class="log-box" id="logBox"></div>
-
-    <div class="action-bar" id="actionBar">
-      <button class="btn-download" id="downloadBtn">下载排版后的文档</button>
-      <button class="btn-pdf-script" id="downloadPdfScriptBtn">下载一键转带书签 PDF 脚本 (.bat)</button>
-    </div>
-
-    <div class="pdf-guide" id="pdfGuide">
-      <strong>💡 一键批量导出带目录书签 PDF 方法（Windows 适用）：</strong><br />
-      1. 将下载的已排版 <code>.docx</code> 文件与 <code>一键批量转带书签PDF.bat</code> 放在<strong>同一个文件夹</strong>里。<br />
-      2. 双击运行 <code>一键批量转带书签PDF.bat</code>，它会自动调用本地 Word 在后台把当前文件夹内所有 <code>.docx</code> 转为原生 PDF，并自动将所有「标题 1」生成左侧可点击的 PDF 书签目录。
-    </div>
+    <button class="btn-download" id="downloadBtn">下载处理结果</button>
   </div>
 
   <script>
@@ -279,8 +239,13 @@
       }
     });
 
+    // 阻止浏览器默认打开/下载拖入页面任意位置的文件
+    window.addEventListener("dragover", (e) => e.preventDefault());
+    window.addEventListener("drop", (e) => e.preventDefault());
+
     const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     const WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    const A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main";
     const MIN_IMG_EMU = 3 * 360000;
 
     const dropZone = document.getElementById("dropZone");
@@ -291,10 +256,7 @@
     const progressWrap = document.getElementById("progressWrap");
     const progressFill = document.getElementById("progressFill");
     const logBox = document.getElementById("logBox");
-    const actionBar = document.getElementById("actionBar");
     const downloadBtn = document.getElementById("downloadBtn");
-    const downloadPdfScriptBtn = document.getElementById("downloadPdfScriptBtn");
-    const pdfGuide = document.getElementById("pdfGuide");
 
     let finalBlob = null;
     let finalFilename = "formatted.zip";
@@ -309,104 +271,140 @@
     });
     dropZone.addEventListener("click", () => fileInput.click());
 
-    dropZone.addEventListener("dragover", (e) => {
+    dropZone.addEventListener("dragenter", (e) => {
       e.preventDefault();
+      e.stopPropagation();
       dropZone.classList.add("dragover");
     });
-    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
-    dropZone.addEventListener("drop", async (e) => {
+
+    dropZone.addEventListener("dragover", (e) => {
       e.preventDefault();
-      dropZone.classList.remove("dragover");
-      const files = await extractFilesFromDataTransfer(e.dataTransfer);
-      handleBatchFiles(files);
+      e.stopPropagation();
+      if (e.dataTransfer) {
+        // 不要在 effectAllowed 不含 copy 时强行设 dropEffect，否则浏览器会拒绝 drop
+        try {
+          const allowed = (e.dataTransfer.effectAllowed || "").toLowerCase();
+          if (!allowed || allowed === "uninitialized" || allowed === "all" || allowed.indexOf("copy") !== -1) {
+            e.dataTransfer.dropEffect = "copy";
+          }
+        } catch (_) { /* ignore */ }
+      }
+      dropZone.classList.add("dragover");
     });
 
-    fileInput.addEventListener("change", (e) => {
-      handleBatchFiles(Array.from(e.target.files));
+    dropZone.addEventListener("dragleave", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!dropZone.contains(e.relatedTarget)) {
+        dropZone.classList.remove("dragover");
+      }
+    });
+
+    dropZone.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropZone.classList.remove("dragover");
+      try {
+        const files = await extractFilesFromDataTransfer(e.dataTransfer);
+        await handleBatchFiles(files);
+      } catch (err) {
+        alert("读取拖入文件失败：" + (err && err.message ? err.message : String(err)));
+      }
+    });
+
+    fileInput.addEventListener("change", async (e) => {
+      await handleBatchFiles(Array.from(e.target.files || []));
       fileInput.value = "";
     });
-    folderInput.addEventListener("change", (e) => {
-      handleBatchFiles(Array.from(e.target.files));
+    folderInput.addEventListener("change", async (e) => {
+      await handleBatchFiles(Array.from(e.target.files || []));
       folderInput.value = "";
     });
 
     downloadBtn.addEventListener("click", () => {
       if (!finalBlob) return;
-      triggerDownload(finalBlob, finalFilename);
-    });
-
-    downloadPdfScriptBtn.addEventListener("click", () => {
-      const batContent = [
-        "@echo off",
-        "chcp 65001 >nul",
-        "title OneNote DOCX 批量导出带书签 PDF",
-        "echo 正在启动本地 Word 引擎批量转换当前文件夹下的 DOCX 为带书签 PDF...",
-        "echo 请勿在转换期间强行关闭后台进程，转换完成后会自动提示。",
-        "echo.",
-        "powershell -NoProfile -ExecutionPolicy Bypass -Command ^",
-        "  \"$dir = (Get-Location).Path; ^",
-        "   $files = Get-ChildItem -Path $dir -Filter '*.docx' | Where-Object { $_.Name -notlike '~$*' }; ^",
-        "   if ($files.Count -eq 0) { Write-Host '未找到可转换的 .docx 文件！' -ForegroundColor Red; exit 1 }; ^",
-        "   try { $word = New-Object -ComObject Word.Application } catch { Write-Host '未检测到本地安装的 Microsoft Word！' -ForegroundColor Red; exit 1 }; ^",
-        "   $word.Visible = $false; ^",
-        "   $word.DisplayAlerts = 0; ^",
-        "   $count = 0; ^",
-        "   foreach ($f in $files) { ^",
-        "     $pdfPath = [System.IO.Path]::ChangeExtension($f.FullName, '.pdf'); ^",
-        "     Write-Host ('正在转换: ' + $f.Name + ' -> ' + [System.IO.Path]::GetFileName($pdfPath)); ^",
-        "     $doc = $word.Documents.Open($f.FullName, $false, $true); ^",
-        "     $doc.ExportAsFixedFormat($pdfPath, 17, $false, 0, 0, 1, 1, 0, $true, $true, 1, $true, $true, $false); ^",
-        "     $doc.Close($false); ^",
-        "     $count++; ^",
-        "   }; ^",
-        "   $word.Quit(); ^",
-        "   [System.Runtime.Interopservices.Marshal]::ReleaseComObject($word) | Out-Null; ^",
-        "   Write-Host ('转换完成！共生成 ' + $count + ' 份带目录书签的 PDF。') -ForegroundColor Green\"",
-        "echo.",
-        "pause"
-      ].join("\r\n");
-
-      const batBlob = new Blob([batContent], { type: "application/bat" });
-      triggerDownload(batBlob, "一键批量转带书签PDF.bat");
-      pdfGuide.style.display = "block";
-    });
-
-    function triggerDownload(blob, filename) {
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(finalBlob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = filename;
+      a.download = finalFilename;
       a.click();
       URL.revokeObjectURL(url);
-    }
+    });
 
     async function extractFilesFromDataTransfer(dataTransfer) {
-      const items = dataTransfer.items;
-      if (!items) return Array.from(dataTransfer.files);
+      if (!dataTransfer) return [];
+
+      // 必须在 drop 事件的同步阶段快照文件。
+      // Chrome 在事件循环切换后会清空 dataTransfer.items / .files，
+      // 且 item.getAsFile() / webkitGetAsEntry() 之后调用会返回 null。
+      const directFiles = Array.from(dataTransfer.files || []);
+      const items = Array.from(dataTransfer.items || []);
 
       const files = [];
-      async function traverseEntry(entry) {
-        if (entry.isFile) {
-          const file = await new Promise(resolve => entry.file(resolve));
+      const dirEntries = [];
+
+      for (const item of items) {
+        if (item.kind !== "file") continue;
+
+        let file = null;
+        try {
+          file = typeof item.getAsFile === "function" ? item.getAsFile() : null;
+        } catch (_) { /* ignore */ }
+
+        let entry = null;
+        try {
+          entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
+        } catch (_) { /* ignore */ }
+
+        if (entry && entry.isDirectory) {
+          // 文件夹只能走 FileSystemDirectoryEntry 遍历
+          dirEntries.push(entry);
+        } else if (file) {
+          // 单个/多个文件：同步拿到 File，最可靠
           files.push(file);
+        } else if (entry) {
+          // 文件 Entry 回退（getAsFile 失败时）
+          dirEntries.push(entry);
+        }
+      }
+
+      async function traverseEntry(entry) {
+        if (!entry) return;
+        if (entry.isFile) {
+          try {
+            const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+            if (file) files.push(file);
+          } catch (_) {
+            // 忽略单个不可读条目
+          }
         } else if (entry.isDirectory) {
           const reader = entry.createReader();
-          const entries = await new Promise(resolve => reader.readEntries(resolve));
-          for (const child of entries) {
-            await traverseEntry(child);
+          async function readAllEntries() {
+            const all = [];
+            while (true) {
+              const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+              if (!batch || batch.length === 0) break;
+              all.push(...batch);
+            }
+            return all;
+          }
+          try {
+            const entries = await readAllEntries();
+            for (const child of entries) {
+              await traverseEntry(child);
+            }
+          } catch (_) {
+            // 忽略读取异常目录
           }
         }
       }
 
-      for (const item of items) {
-        const entry = item.webkitGetAsEntry?.();
-        if (entry) {
-          await traverseEntry(entry);
-        } else if (item.kind === "file") {
-          files.push(item.getAsFile());
-        }
+      for (const entry of dirEntries) {
+        await traverseEntry(entry);
       }
-      return files;
+
+      // 优先用同步/遍历拿到的文件；否则回退 dataTransfer.files
+      return files.length > 0 ? files : directFiles;
     }
 
     function createWEl(doc, tagName, attrs = {}) {
@@ -485,6 +483,44 @@
       }
     }
 
+    function setParagraphCenteredAndKeepLines(xmlDoc, p) {
+      const pPr = getOrCreateChild(xmlDoc, p, "pPr");
+      const jc = getOrCreateChild(xmlDoc, pPr, "jc");
+      jc.setAttributeNS(W_NS, "w:val", "center");
+      if (!pPr.getElementsByTagNameNS(W_NS, "keepLines")[0]) {
+        pPr.appendChild(createWEl(xmlDoc, "keepLines"));
+      }
+      // 压掉段前后距，尽量与标题挤在同一页
+      const spacing = getOrCreateChild(xmlDoc, pPr, "spacing");
+      spacing.setAttributeNS(W_NS, "w:before", "0");
+      spacing.setAttributeNS(W_NS, "w:after", "0");
+    }
+
+    function applyImageExtent(ext, cx, cy) {
+      ext.setAttribute("cx", String(cx));
+      ext.setAttribute("cy", String(cy));
+      const parent = ext.parentNode;
+      if (!parent) return;
+      // 同步 DrawingML 的 a:xfrm/a:ext，否则 Word 显示尺寸仍按旧值
+      const aExts = parent.getElementsByTagNameNS(A_NS, "ext");
+      for (const aExt of aExts) {
+        if (aExt.parentNode && aExt.parentNode.localName === "xfrm") {
+          aExt.setAttribute("cx", String(cx));
+          aExt.setAttribute("cy", String(cy));
+        }
+      }
+    }
+
+    function tightenImageParagraph(xmlDoc, ext) {
+      let p = ext.parentNode;
+      while (p && p.localName !== "p") p = p.parentNode;
+      if (!p) return;
+      const pPr = getOrCreateChild(xmlDoc, p, "pPr");
+      const spacing = getOrCreateChild(xmlDoc, pPr, "spacing");
+      spacing.setAttributeNS(W_NS, "w:before", "0");
+      spacing.setAttributeNS(W_NS, "w:after", "0");
+    }
+
     async function transformSingleDocx(file, options) {
       const arrayBuffer = await file.arrayBuffer();
       const zip = await JSZip.loadAsync(arrayBuffer);
@@ -505,7 +541,6 @@
         zip.file("word/styles.xml", new XMLSerializer().serializeToString(stylesDoc));
       }
 
-      // 计算正文可用宽度与可用高度（1 twip = 635 EMU）
       const sectPr = xmlDoc.getElementsByTagNameNS(W_NS, "sectPr")[0];
       const pgSz = sectPr?.getElementsByTagNameNS(W_NS, "pgSz")[0];
       const pgMar = sectPr?.getElementsByTagNameNS(W_NS, "pgMar")[0];
@@ -518,11 +553,9 @@
 
       const contentWidthEmu = (pageW - leftM - rightM) * 635;
       const contentHeightEmu = (pageH - topM - bottomM) * 635;
-      const maxFirstImgHeightEmu = Math.round(contentHeightEmu * 0.68);
 
       const stats = { headings: 0, bodyRuns: 0, images: 0, tables: 0, breaks: 0 };
 
-      // 1. 清除残留手动分页符
       const breaks = Array.from(xmlDoc.getElementsByTagNameNS(W_NS, "br"));
       breaks.forEach(br => {
         if (br.getAttributeNS(W_NS, "type") === "page") {
@@ -531,7 +564,6 @@
         }
       });
 
-      // 2. 识别大标题 -> Heading1 + 段前分页；其余所有正文统一改为目标字体与字号
       const paragraphs = Array.from(xmlDoc.getElementsByTagNameNS(W_NS, "p"));
       paragraphs.forEach(p => {
         const textContent = p.textContent.trim();
@@ -588,81 +620,192 @@
         }
       });
 
-      // 3. 清理冗余连续空段落
+      const firstImageAfterHeadingExtents = new Map(); // ext -> 与标题同页的最大高度 EMU
       const body = xmlDoc.getElementsByTagNameNS(W_NS, "body")[0];
+      const titlePtNum = parseInt(options.titleHalfPt, 10) / 2;
+      const metaLineEmu = Math.round(14 * 12700); // 日期/时间行约 10pt 行高
+
+      function isLikelyDateTimeText(text) {
+        const t = text.trim();
+        if (!t || t.length > 32) return false;
+        if (/^\d{1,2}:\d{2}/.test(t)) return true;
+        if (/^\d{4}年\d{1,2}月\d{1,2}日/.test(t)) return true;
+        if (/星期[一二三四五六日天]/.test(t)) return true;
+        if (/^[\d:\-\s\/年月日星期]+$/.test(t)) return true;
+        return false;
+      }
+
       if (body) {
         const children = Array.from(body.childNodes);
-        for (let i = children.length - 1; i >= 0; i--) {
-          const node = children[i];
-          if (node.localName === "p") {
-            const hasDrawing = node.getElementsByTagNameNS(W_NS, "drawing").length > 0;
-            const hasText = node.textContent.trim().length > 0;
-            if (!hasDrawing && !hasText) {
-              const prev = node.previousElementSibling;
-              if (prev && (prev.localName === "tbl" || (prev.localName === "p" && prev.textContent.trim() === "" && prev.getElementsByTagNameNS(W_NS, "drawing").length === 0))) {
-                body.removeChild(node);
-              }
+        let waitingFirstImgAfterHeading = false;
+        let metaCountBeforeImg = 0;
+        const spacerParagraphsToRemove = [];
+        const metaParagraphsToKeepNext = [];
+
+        for (const node of children) {
+          if (node.localName !== "p") continue;
+
+          const isH1 = Array.from(node.getElementsByTagNameNS(W_NS, "pStyle")).some(
+            st => st.getAttributeNS(W_NS, "val") === "Heading1"
+          );
+          const hasDrawing = node.getElementsByTagNameNS(W_NS, "drawing").length > 0;
+          const hasPict = node.getElementsByTagNameNS(W_NS, "pict").length > 0;
+          const hasImg = hasDrawing || hasPict;
+          const textContent = node.textContent.trim();
+          const hasText = textContent.length > 0;
+
+          if (isH1) {
+            waitingFirstImgAfterHeading = true;
+            metaCountBeforeImg = 0;
+            spacerParagraphsToRemove.length = 0;
+            metaParagraphsToKeepNext.length = 0;
+            continue;
+          }
+
+          if (waitingFirstImgAfterHeading) {
+            if (hasImg) {
+              const exts = Array.from(node.getElementsByTagNameNS(WP_NS, "extent"));
+              // 与标题同页时图片可用高度：扣掉标题行 + 日期/时间行
+              const reserveEmu = Math.round((titlePtNum * 1.2 + 16) * 12700)
+                + metaCountBeforeImg * metaLineEmu
+                + Math.round(6 * 12700);
+              const maxCy = Math.max(contentHeightEmu - reserveEmu, Math.round(contentHeightEmu * 0.5));
+              exts.forEach(ext => firstImageAfterHeadingExtents.set(ext, maxCy));
+              setParagraphCenteredAndKeepLines(xmlDoc, node);
+
+              // 标题 keepNext → 日期/时间 keepNext → 图，尽量挤在同一页
+              metaParagraphsToKeepNext.forEach(mp => {
+                const pPr = getOrCreateChild(xmlDoc, mp, "pPr");
+                if (!pPr.getElementsByTagNameNS(W_NS, "keepNext")[0]) {
+                  pPr.appendChild(createWEl(xmlDoc, "keepNext"));
+                }
+              });
+
+              spacerParagraphsToRemove.forEach(sp => {
+                if (sp.parentNode) sp.parentNode.removeChild(sp);
+              });
+              spacerParagraphsToRemove.length = 0;
+              metaParagraphsToKeepNext.length = 0;
+              waitingFirstImgAfterHeading = false;
+            } else if (!hasText) {
+              spacerParagraphsToRemove.push(node);
+            } else if (isLikelyDateTimeText(textContent) && metaCountBeforeImg < 4) {
+              // OneNote 导出：标题下常跟日期/时间，不算正文，继续找图
+              metaCountBeforeImg++;
+              metaParagraphsToKeepNext.push(node);
+            } else {
+              waitingFirstImgAfterHeading = false;
+              spacerParagraphsToRemove.length = 0;
+              metaParagraphsToKeepNext.length = 0;
             }
           }
         }
-      }
 
-      // 标记每个标题后紧跟的首张图片，便于控制高度使其尽量与标题同页
-      const firstImageAfterHeadingSet = new Set();
-      let waitingFirstImgAfterHeading = false;
+        // 清理空段：图片后、表格后、连续空段、标题前的空段（减少空白页）
+        const remainingChildren = Array.from(body.childNodes);
+        for (let i = remainingChildren.length - 1; i >= 0; i--) {
+          const node = remainingChildren[i];
+          if (node.localName !== "p") continue;
+          const hasDrawing = node.getElementsByTagNameNS(W_NS, "drawing").length > 0;
+          const hasPict = node.getElementsByTagNameNS(W_NS, "pict").length > 0;
+          const hasText = node.textContent.trim().length > 0;
+          if (hasDrawing || hasPict || hasText) continue;
 
-      for (const p of paragraphs) {
-        const isH1 = Array.from(p.getElementsByTagNameNS(W_NS, "pStyle")).some(
-          st => st.getAttributeNS(W_NS, "val") === "Heading1"
-        );
-        if (isH1) {
-          waitingFirstImgAfterHeading = true;
-          continue;
-        }
+          const prev = node.previousElementSibling;
+          const next = node.nextElementSibling;
+          const prevIsEmptyP = prev && prev.localName === "p"
+            && prev.textContent.trim() === ""
+            && prev.getElementsByTagNameNS(W_NS, "drawing").length === 0
+            && prev.getElementsByTagNameNS(W_NS, "pict").length === 0;
+          const prevIsTable = prev && prev.localName === "tbl";
+          const prevHasImg = prev && (
+            prev.getElementsByTagNameNS(W_NS, "drawing").length > 0 ||
+            prev.getElementsByTagNameNS(W_NS, "pict").length > 0
+          );
+          const nextIsHeading = next && Array.from(next.getElementsByTagNameNS(W_NS, "pStyle"))
+            .some(st => st.getAttributeNS(W_NS, "val") === "Heading1");
 
-        const drawings = Array.from(p.getElementsByTagNameNS(W_NS, "drawing"));
-        const textLen = p.textContent.trim().length;
-
-        if (waitingFirstImgAfterHeading && drawings.length > 0) {
-          const ext = drawings[0].getElementsByTagNameNS(WP_NS, "extent")[0];
-          if (ext) {
-            firstImageAfterHeadingSet.add(ext);
+          if (!prev || prevIsTable || prevIsEmptyP || prevHasImg || nextIsHeading) {
+            body.removeChild(node);
           }
-          waitingFirstImgAfterHeading = false;
-        } else if (textLen > 0 && drawings.length === 0) {
-          waitingFirstImgAfterHeading = false;
         }
       }
 
-      // 4. 大图（>= 3cm）等比缩放；标题后首张图片额外限制高度以便同页显示
       const extents = Array.from(xmlDoc.getElementsByTagNameNS(WP_NS, "extent"));
+      // 一页内最大图高：再留一点段落行高/间距，避免刚好顶满被挤到下一页
+      const onePageImgMaxEmu = Math.max(contentHeightEmu - Math.round(10 * 12700), Math.round(contentHeightEmu * 0.92));
+
       extents.forEach(ext => {
         const cx = parseInt(ext.getAttribute("cx") || "0", 10);
         const cy = parseInt(ext.getAttribute("cy") || "0", 10);
-        if (cx >= MIN_IMG_EMU && cy > 0) {
-          const scale = contentWidthEmu / cx;
-          let newCx = contentWidthEmu;
-          let newCy = Math.round(cy * scale);
+        if (cx <= 0 || cy <= 0) return;
 
-          if (firstImageAfterHeadingSet.has(ext) && newCy > maxFirstImgHeightEmu) {
-            const heightScale = maxFirstImgHeightEmu / newCy;
-            newCx = Math.round(newCx * heightScale);
-            newCy = maxFirstImgHeightEmu;
+        const samePageMaxCy = firstImageAfterHeadingExtents.has(ext)
+          ? firstImageAfterHeadingExtents.get(ext)
+          : null;
+
+        let finalCx = cx;
+        let finalCy = cy;
+        let heightLimited = false;
+
+        if (samePageMaxCy != null) {
+          // 标题1后紧跟的图（可能隔了日期/时间）
+          // 高度超过一页，或与标题挤不下同页 → 优先按高度缩到同页，不强制等宽
+          const maxCy = Math.min(samePageMaxCy, onePageImgMaxEmu);
+          const needsHeightFit = cy > contentHeightEmu || cy > maxCy;
+
+          if (needsHeightFit) {
+            const heightScale = maxCy / cy;
+            finalCy = maxCy;
+            finalCx = Math.max(1, Math.round(cx * heightScale));
+            heightLimited = true;
+            if (finalCx > contentWidthEmu) {
+              const widthScale = contentWidthEmu / finalCx;
+              finalCx = contentWidthEmu;
+              finalCy = Math.max(1, Math.round(finalCy * widthScale));
+            }
+          } else if (cx >= MIN_IMG_EMU) {
+            const widthScale = contentWidthEmu / cx;
+            finalCx = contentWidthEmu;
+            finalCy = Math.max(1, Math.round(cy * widthScale));
+            if (finalCy > maxCy) {
+              const heightScale = maxCy / finalCy;
+              finalCy = maxCy;
+              finalCx = Math.max(1, Math.round(finalCx * heightScale));
+              heightLimited = true;
+            }
           }
+        } else if (cx >= MIN_IMG_EMU) {
+          // 普通大图：等宽，但绝不允许超过一页（超高会顶出空白页/截断）
+          const widthScale = contentWidthEmu / cx;
+          finalCx = contentWidthEmu;
+          finalCy = Math.max(1, Math.round(cy * widthScale));
+          if (finalCy > onePageImgMaxEmu) {
+            const heightScale = onePageImgMaxEmu / finalCy;
+            finalCy = onePageImgMaxEmu;
+            finalCx = Math.max(1, Math.round(finalCx * heightScale));
+            heightLimited = true;
+          }
+        } else if (cy > onePageImgMaxEmu) {
+          // 窄长图：也收到一页内
+          const heightScale = onePageImgMaxEmu / cy;
+          finalCy = onePageImgMaxEmu;
+          finalCx = Math.max(1, Math.round(cx * heightScale));
+          heightLimited = true;
+        }
 
-          ext.setAttribute("cx", String(newCx));
-          ext.setAttribute("cy", String(newCy));
-
-          const aExts = ext.parentNode.getElementsByTagName("a:ext");
-          for (const aExt of aExts) {
-            aExt.setAttribute("cx", String(newCx));
-            aExt.setAttribute("cy", String(newCy));
+        if (finalCx !== cx || finalCy !== cy) {
+          applyImageExtent(ext, finalCx, finalCy);
+          tightenImageParagraph(xmlDoc, ext);
+          if (heightLimited || (samePageMaxCy != null && firstImageAfterHeadingExtents.has(ext))) {
+            let p = ext.parentNode;
+            while (p && p.localName !== "p") p = p.parentNode;
+            if (p) setParagraphCenteredAndKeepLines(xmlDoc, p);
           }
           stats.images++;
         }
       });
 
-      // 5. 所有表格设为 0.5 磅黑色全框线
       const tables = Array.from(xmlDoc.getElementsByTagNameNS(W_NS, "tbl"));
       const borderSides = ["top", "left", "bottom", "right", "insideH", "insideV"];
       tables.forEach(tbl => {
@@ -695,7 +838,7 @@
       }
 
       const docxFiles = rawFiles.filter(f =>
-        f.name.toLowerCase().endsWith(".docx") && !f.name.startsWith("~$")
+        f && f.name && f.name.toLowerCase().endsWith(".docx") && !f.name.startsWith("~$")
       );
 
       if (docxFiles.length === 0) {
@@ -715,8 +858,7 @@
       progressWrap.style.display = "block";
       progressFill.style.width = "0%";
       logBox.style.display = "block";
-      actionBar.style.display = "none";
-      pdfGuide.style.display = "none";
+      downloadBtn.style.display = "none";
       logBox.textContent = `发现 ${docxFiles.length} 个 DOCX 文档，开始本地批量处理...\n`;
 
       const batchZip = new JSZip();
@@ -788,10 +930,10 @@
         `🎉 批处理完成！成功 ${successCount}/${docxFiles.length} 份文档\n` +
         `• 累计转换「标题 1」并段前分页：${totalStats.headings} 处\n` +
         `• 累计统一为「${options.targetFont} ${options.bodyPtValue}磅」的正文片段：${totalStats.bodyRuns} 处\n` +
-        `• 累计缩放页面等宽大图：${totalStats.images} 张\n` +
+        `• 累计处理图片：${totalStats.images} 张\n` +
         `• 累计添加 0.5 磅全框线表格：${totalStats.tables} 个`;
 
-      actionBar.style.display = "flex";
+      downloadBtn.style.display = "block";
     }
   </script>
 </body>
