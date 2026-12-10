@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OneNote 导出 DOCX 离线批量排版器</title>
+  <!-- 引用同级目录下的本地 JSZip 库，实现 100% 断网离线运行 -->
+  <script src="./jszip.min.js"></script>
+  <style>
+    :root {
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --text: #1e293b;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --success: #16a34a;
+      --danger: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px 16px;
+      font-family: "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 840px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 32px;
+      box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+    }
+    h1 { margin: 0 0 8px; font-size: 22px; }
+    .subtitle { color: var(--muted); font-size: 14px; margin-bottom: 24px; }
+    .badge {
+      display: inline-block;
+      background: #dcfce7;
+      color: var(--success);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 10px;
+      border-radius: 999px;
+      margin-left: 8px;
+      vertical-align: middle;
+    }
+    .env-warning {
+      display: none;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: var(--danger);
+      padding: 12px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 20px;
+    }
+    .config-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      background: #f1f5f9;
+      padding: 16px;
+      border-radius: 8px;
+      margin-bottom: 24px;
+    }
+    .config-item label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .config-item select {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 14px;
+      background: #fff;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .config-item select:focus {
+      outline: none;
+      border-color: var(--primary);
+    }
+    .drop-zone {
+      border: 2px dashed #94a3b8;
+      border-radius: 10px;
+      padding: 40px 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      background: #fcfdff;
+    }
+    .drop-zone:hover, .drop-zone.dragover {
+      border-color: var(--primary);
+      background: #eff6ff;
+    }
+    .drop-title { font-size: 16px; font-weight: 600; margin-bottom: 6px; }
+    .drop-hint { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+    .btn-group {
+      display: flex;
+      gap: 12px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    .btn-secondary {
+      padding: 8px 16px;
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 13px;
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .btn-secondary:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+    .progress-wrap {
+      display: none;
+      margin-top: 20px;
+    }
+    .progress-bar-bg {
+      width: 100%;
+      height: 8px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--primary);
+      transition: width 0.15s ease;
+    }
+    .log-box {
+      margin-top: 16px;
+      padding: 16px;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 8px;
+      font-family: Consolas, monospace;
+      font-size: 13px;
+      display: none;
+      max-height: 320px;
+      overflow-y: auto;
+      white-space: pre-line;
+    }
+    .btn-download {
+      display: none;
+      margin-top: 16px;
+      width: 100%;
+      padding: 12px;
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-download:hover { background: var(--primary-hover); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>OneNote 导出 DOCX 批量排版器 <span class="badge">100% 离线 · 支持多文件打包</span></h1>
+    <p class="subtitle">所有解析、排版重构与 ZIP 打包均在本地浏览器内存完成，断网可用，零数据外传。</p>
+
+    <div class="env-warning" id="envWarning">
+      ⚠️ 未检测到本地 <code>jszip.min.js</code> 文件！请确认已将 <code>jszip.min.js</code> 下载并与当前 <code>index.html</code> 放在同一文件夹内，然后刷新页面。
+    </div>
+
+    <div class="config-grid">
+      <div class="config-item">
+        <label>原标题识别字号</label>
+        <select id="titlePt">
+          <option value="16">16 磅（三号）</option>
+          <option value="18">18 磅（小二）</option>
+          <option value="20" selected>20 磅（OneNote 默认）</option>
+          <option value="22">22 磅（二号）</option>
+          <option value="24">24 磅（小一）</option>
+        </select>
+      </div>
+      <div class="config-item">
+        <label>目标正文字体</label>
+        <select id="targetFont">
+          <option value="微软雅黑" selected>微软雅黑</option>
+          <option value="宋体">宋体</option>
+          <option value="黑体">黑体</option>
+          <option value="楷体">楷体</option>
+          <option value="仿宋">仿宋</option>
+        </select>
+      </div>
+      <div class="config-item">
+        <label>目标正文字号</label>
+        <select id="bodyPt">
+          <option value="10">10 磅</option>
+          <option value="10.5">10.5 磅（五号）</option>
+          <option value="11" selected>11 磅（默认推荐）</option>
+          <option value="12">12 磅（小四）</option>
+          <option value="14">14 磅（四号）</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="drop-zone" id="dropZone">
+      <div class="drop-title">将多个分区 .docx 文件或整个文件夹拖放到此处</div>
+      <div class="drop-hint">自动批处理：原标题转标题1 + 段前分页 + 正文统一字体字号 + 大图等宽 + 表格全框线 + 清理空白页</div>
+      <div class="btn-group">
+        <button type="button" class="btn-secondary" id="selectFilesBtn">选择多个 DOCX 文件</button>
+        <button type="button" class="btn-secondary" id="selectFolderBtn">选择整个文件夹</button>
+      </div>
+      <input type="file" id="fileInput" accept=".docx" multiple hidden />
+      <input type="file" id="folderInput" webkitdirectory directory multiple hidden />
+    </div>
+
+    <div class="progress-wrap" id="progressWrap">
+      <div class="progress-bar-bg">
+        <div class="progress-bar-fill" id="progressFill"></div>
+      </div>
+    </div>
+
+    <div class="log-box" id="logBox"></div>
+    <button class="btn-download" id="downloadBtn">下载处理结果</button>
+  </div>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", () => {
+      if (typeof JSZip === "undefined") {
+        document.getElementById("envWarning").style.display = "block";
+      }
+    });
+
+    const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    const MIN_IMG_EMU = 3 * 360000; // 默认忽略宽度小于 3 厘米的小图标
+
+    const dropZone = document.getElementById("dropZone");
+    const fileInput = document.getElementById("fileInput");
+    const folderInput = document.getElementById("folderInput");
+    const selectFilesBtn = document.getElementById("selectFilesBtn");
+    const selectFolderBtn = document.getElementById("selectFolderBtn");
+    const progressWrap = document.getElementById("progressWrap");
+    const progressFill = document.getElementById("progressFill");
+    const logBox = document.getElementById("logBox");
+    const downloadBtn = document.getElementById("downloadBtn");
+
+    let finalBlob = null;
+    let finalFilename = "formatted.zip";
+
+    selectFilesBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      fileInput.click();
+    });
+    selectFolderBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      folderInput.click();
+    });
+    dropZone.addEventListener("click", () => fileInput.click());
+
+    dropZone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropZone.classList.add("dragover");
+    });
+    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+    dropZone.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      dropZone.classList.remove("dragover");
+      const files = await extractFilesFromDataTransfer(e.dataTransfer);
+      handleBatchFiles(files);
+    });
+
+    fileInput.addEventListener("change", (e) => {
+      handleBatchFiles(Array.from(e.target.files));
+      fileInput.value = "";
+    });
+    folderInput.addEventListener("change", (e) => {
+      handleBatchFiles(Array.from(e.target.files));
+      folderInput.value = "";
+    });
+
+    downloadBtn.addEventListener("click", () => {
+      if (!finalBlob) return;
+      const url = URL.createObjectURL(finalBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = finalFilename;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    async function extractFilesFromDataTransfer(dataTransfer) {
+      const items = dataTransfer.items;
+      if (!items) return Array.from(dataTransfer.files);
+
+      const files = [];
+      async function traverseEntry(entry) {
+        if (entry.isFile) {
+          const file = await new Promise(resolve => entry.file(resolve));
+          files.push(file);
+        } else if (entry.isDirectory) {
+          const reader = entry.createReader();
+          const entries = await new Promise(resolve => reader.readEntries(resolve));
+          for (const child of entries) {
+            await traverseEntry(child);
+          }
+        }
+      }
+
+      for (const item of items) {
+        const entry = item.webkitGetAsEntry?.();
+        if (entry) {
+          await traverseEntry(entry);
+        } else if (item.kind === "file") {
+          files.push(item.getAsFile());
+        }
+      }
+      return files;
+    }
+
+    function createWEl(doc, tagName, attrs = {}) {
+      const el = doc.createElementNS(W_NS, `w:${tagName}`);
+      for (const [k, v] of Object.entries(attrs)) {
+        el.setAttributeNS(W_NS, `w:${k}`, v);
+      }
+      return el;
+    }
+
+    function getOrCreateChild(doc, parent, tagName) {
+      let child = parent.getElementsByTagNameNS(W_NS, tagName)[0];
+      if (!child) {
+        child = createWEl(doc, tagName);
+        parent.insertBefore(child, parent.firstChild);
+      }
+      return child;
+    }
+
+    function ensureHeading1Style(stylesDoc) {
+      const stylesRoot = stylesDoc.documentElement;
+      const existing = Array.from(stylesDoc.getElementsByTagNameNS(W_NS, "style"))
+        .find(s => s.getAttributeNS(W_NS, "styleId") === "Heading1");
+      if (existing) return;
+
+      const style = createWEl(stylesDoc, "style", { type: "paragraph", styleId: "Heading1" });
+      style.appendChild(createWEl(stylesDoc, "name", { val: "heading 1" }));
+      style.appendChild(createWEl(stylesDoc, "basedOn", { val: "Normal" }));
+      style.appendChild(createWEl(stylesDoc, "next", { val: "Normal" }));
+      style.appendChild(createWEl(stylesDoc, "qFormat"));
+
+      const pPr = createWEl(stylesDoc, "pPr");
+      pPr.appendChild(createWEl(stylesDoc, "keepNext"));
+      pPr.appendChild(createWEl(stylesDoc, "keepLines"));
+      pPr.appendChild(createWEl(stylesDoc, "pageBreakBefore"));
+      pPr.appendChild(createWEl(stylesDoc, "outlineLvl", { val: "0" }));
+      style.appendChild(pPr);
+
+      stylesRoot.appendChild(style);
+    }
+
+    function updateNormalStyleFont(stylesDoc, targetFont, bodyHalfPt) {
+      const docDefaults = stylesDoc.getElementsByTagNameNS(W_NS, "docDefaults")[0];
+      if (docDefaults) {
+        const rPrDefault = docDefaults.getElementsByTagNameNS(W_NS, "rPrDefault")[0];
+        if (rPrDefault) {
+          const rPr = getOrCreateChild(stylesDoc, rPrDefault, "rPr");
+          const rFonts = getOrCreateChild(stylesDoc, rPr, "rFonts");
+          rFonts.setAttributeNS(W_NS, "w:eastAsia", targetFont);
+          rFonts.setAttributeNS(W_NS, "w:ascii", targetFont);
+          rFonts.setAttributeNS(W_NS, "w:hAnsi", targetFont);
+          rFonts.setAttributeNS(W_NS, "w:cs", targetFont);
+
+          const sz = getOrCreateChild(stylesDoc, rPr, "sz");
+          sz.setAttributeNS(W_NS, "w:val", bodyHalfPt);
+          const szCs = getOrCreateChild(stylesDoc, rPr, "szCs");
+          szCs.setAttributeNS(W_NS, "w:val", bodyHalfPt);
+        }
+      }
+
+      const normalStyle = Array.from(stylesDoc.getElementsByTagNameNS(W_NS, "style"))
+        .find(s => s.getAttributeNS(W_NS, "styleId") === "Normal");
+      if (normalStyle) {
+        const rPr = getOrCreateChild(stylesDoc, normalStyle, "rPr");
+        const rFonts = getOrCreateChild(stylesDoc, rPr, "rFonts");
+        rFonts.setAttributeNS(W_NS, "w:eastAsia", targetFont);
+        rFonts.setAttributeNS(W_NS, "w:ascii", targetFont);
+        rFonts.setAttributeNS(W_NS, "w:hAnsi", targetFont);
+        rFonts.setAttributeNS(W_NS, "w:cs", targetFont);
+
+        const sz = getOrCreateChild(stylesDoc, rPr, "sz");
+        sz.setAttributeNS(W_NS, "w:val", bodyHalfPt);
+        const szCs = getOrCreateChild(stylesDoc, rPr, "szCs");
+        szCs.setAttributeNS(W_NS, "w:val", bodyHalfPt);
+      }
+    }
+
+    async function transformSingleDocx(file, options) {
+      const arrayBuffer = await file.arrayBuffer();
+      const zip = await JSZip.loadAsync(arrayBuffer);
+
+      const docEntry = zip.file("word/document.xml");
+      if (!docEntry) throw new Error("非标准 DOCX 结构（缺少 document.xml）");
+
+      const docXmlStr = await docEntry.async("string");
+      const parser = new DOMParser();
+      const xmlDoc = parser.parseFromString(docXmlStr, "application/xml");
+
+      // 0. 补充 Heading1 样式表并更新全局默认正文字体/字号
+      const stylesFile = zip.file("word/styles.xml");
+      if (stylesFile) {
+        const stylesStr = await stylesFile.async("string");
+        const stylesDoc = parser.parseFromString(stylesStr, "application/xml");
+        ensureHeading1Style(stylesDoc);
+        updateNormalStyleFont(stylesDoc, options.targetFont, options.bodyHalfPt);
+        zip.file("word/styles.xml", new XMLSerializer().serializeToString(stylesDoc));
+      }
+
+      // 计算正文可用宽度（1 twip = 635 EMU）
+      const sectPr = xmlDoc.getElementsByTagNameNS(W_NS, "sectPr")[0];
+      const pgSz = sectPr?.getElementsByTagNameNS(W_NS, "pgSz")[0];
+      const pgMar = sectPr?.getElementsByTagNameNS(W_NS, "pgMar")[0];
+      const pageW = parseInt(pgSz?.getAttributeNS(W_NS, "w") || "11906", 10);
+      const leftM = parseInt(pgMar?.getAttributeNS(W_NS, "left") || "1800", 10);
+      const rightM = parseInt(pgMar?.getAttributeNS(W_NS, "right") || "1800", 10);
+      const contentWidthEmu = (pageW - leftM - rightM) * 635;
+
+      const stats = { headings: 0, bodyRuns: 0, images: 0, tables: 0, breaks: 0 };
+
+      // 1. 清除残留手动分页符
+      const breaks = Array.from(xmlDoc.getElementsByTagNameNS(W_NS, "br"));
+      breaks.forEach(br => {
+        if (br.getAttributeNS(W_NS, "type") === "page") {
+          br.parentNode.removeChild(br);
+          stats.breaks++;
+        }
+      });
+
+      // 2. 识别大标题 -> Heading1 + 段前分页；其余所有正文统一改为目标字体与字号
+      const paragraphs = Array.from(xmlDoc.getElementsByTagNameNS(W_NS, "p"));
+      paragraphs.forEach(p => {
+        const textContent = p.textContent.trim();
+        const runs = Array.from(p.getElementsByTagNameNS(W_NS, "r"));
+        let isTargetHeading = false;
+
+        runs.forEach(r => {
+          const rPr = r.getElementsByTagNameNS(W_NS, "rPr")[0];
+          if (!rPr) return;
+          const szEl = rPr.getElementsByTagNameNS(W_NS, "sz")[0];
+          const szCsEl = rPr.getElementsByTagNameNS(W_NS, "szCs")[0];
+          const szVal = szEl?.getAttributeNS(W_NS, "val") || szCsEl?.getAttributeNS(W_NS, "val");
+
+          if (szVal === options.titleHalfPt && textContent.length > 0) {
+            isTargetHeading = true;
+          }
+        });
+
+        if (isTargetHeading) {
+          const pPr = getOrCreateChild(xmlDoc, p, "pPr");
+          const pStyle = getOrCreateChild(xmlDoc, pPr, "pStyle");
+          pStyle.setAttributeNS(W_NS, "w:val", "Heading1");
+
+          if (!pPr.getElementsByTagNameNS(W_NS, "pageBreakBefore")[0]) {
+            pPr.appendChild(createWEl(xmlDoc, "pageBreakBefore"));
+          }
+          stats.headings++;
+        } else {
+          runs.forEach(r => {
+            const hasText = r.getElementsByTagNameNS(W_NS, "t").length > 0;
+            if (!hasText) return;
+
+            const rPr = getOrCreateChild(xmlDoc, r, "rPr");
+            const rFonts = getOrCreateChild(xmlDoc, rPr, "rFonts");
+            rFonts.setAttributeNS(W_NS, "w:eastAsia", options.targetFont);
+            rFonts.setAttributeNS(W_NS, "w:ascii", options.targetFont);
+            rFonts.setAttributeNS(W_NS, "w:hAnsi", options.targetFont);
+            rFonts.setAttributeNS(W_NS, "w:cs", options.targetFont);
+
+            const sz = getOrCreateChild(xmlDoc, rPr, "sz");
+            sz.setAttributeNS(W_NS, "w:val", options.bodyHalfPt);
+
+            const szCs = getOrCreateChild(xmlDoc, rPr, "szCs");
+            szCs.setAttributeNS(W_NS, "w:val", options.bodyHalfPt);
+
+            stats.bodyRuns++;
+          });
+        }
+      });
+
+      // 3. 清理冗余连续空段落
+      const body = xmlDoc.getElementsByTagNameNS(W_NS, "body")[0];
+      if (body) {
+        const children = Array.from(body.childNodes);
+        for (let i = children.length - 1; i >= 0; i--) {
+          const node = children[i];
+          if (node.localName === "p") {
+            const hasDrawing = node.getElementsByTagNameNS(W_NS, "drawing").length > 0;
+            const hasText = node.textContent.trim().length > 0;
+            if (!hasDrawing && !hasText) {
+              const prev = node.previousElementSibling;
+              if (prev && (prev.localName === "tbl" || (prev.localName === "p" && prev.textContent.trim() === "" && prev.getElementsByTagNameNS(W_NS, "drawing").length === 0))) {
+                body.removeChild(node);
+              }
+            }
+          }
+        }
+      }
+
+      // 4. 大图（>= 3cm）等比缩放至页面正文等宽
+      const extents = Array.from(xmlDoc.getElementsByTagNameNS(WP_NS, "extent"));
+      extents.forEach(ext => {
+        const cx = parseInt(ext.getAttribute("cx") || "0", 10);
+        const cy = parseInt(ext.getAttribute("cy") || "0", 10);
+        if (cx >= MIN_IMG_EMU && cy > 0) {
+          const newCy = Math.round(cy * (contentWidthEmu / cx));
+          ext.setAttribute("cx", String(contentWidthEmu));
+          ext.setAttribute("cy", String(newCy));
+
+          const aExts = ext.parentNode.getElementsByTagName("a:ext");
+          for (const aExt of aExts) {
+            aExt.setAttribute("cx", String(contentWidthEmu));
+            aExt.setAttribute("cy", String(newCy));
+          }
+          stats.images++;
+        }
+      });
+
+      // 5. 所有表格设为 0.5 磅黑色全框线
+      const tables = Array.from(xmlDoc.getElementsByTagNameNS(W_NS, "tbl"));
+      const borderSides = ["top", "left", "bottom", "right", "insideH", "insideV"];
+      tables.forEach(tbl => {
+        const tblPr = getOrCreateChild(xmlDoc, tbl, "tblPr");
+        const oldBorders = tblPr.getElementsByTagNameNS(W_NS, "tblBorders")[0];
+        if (oldBorders) tblPr.removeChild(oldBorders);
+
+        const tblBorders = createWEl(xmlDoc, "tblBorders");
+        borderSides.forEach(side => {
+          tblBorders.appendChild(createWEl(xmlDoc, side, {
+            val: "single",
+            sz: "4",
+            space: "0",
+            color: "000000"
+          }));
+        });
+        tblPr.appendChild(tblBorders);
+        stats.tables++;
+      });
+
+      zip.file("word/document.xml", new XMLSerializer().serializeToString(xmlDoc));
+      const outBuffer = await zip.generateAsync({ type: "arraybuffer" });
+      return { outBuffer, stats };
+    }
+
+    async function handleBatchFiles(rawFiles) {
+      if (typeof JSZip === "undefined") {
+        alert("本地 jszip.min.js 未加载，请检查同级目录文件是否完整。");
+        return;
+      }
+
+      const docxFiles = rawFiles.filter(f =>
+        f.name.toLowerCase().endsWith(".docx") && !f.name.startsWith("~$")
+      );
+
+      if (docxFiles.length === 0) {
+        alert("未检测到有效的 .docx 文件！");
+        return;
+      }
+
+      const titlePtVal = document.getElementById("titlePt").value;
+      const bodyPtVal = document.getElementById("bodyPt").value;
+      const options = {
+        titleHalfPt: String(Math.round(parseFloat(titlePtVal) * 2)),
+        targetFont: document.getElementById("targetFont").value,
+        bodyPtValue: bodyPtVal,
+        bodyHalfPt: String(Math.round(parseFloat(bodyPtVal) * 2))
+      };
+
+      progressWrap.style.display = "block";
+      progressFill.style.width = "0%";
+      logBox.style.display = "block";
+      downloadBtn.style.display = "none";
+      logBox.textContent = `发现 ${docxFiles.length} 个 DOCX 文档，开始本地批量处理...\n`;
+
+      const batchZip = new JSZip();
+      const usedNames = new Set();
+      let successCount = 0;
+      let totalStats = { headings: 0, bodyRuns: 0, images: 0, tables: 0, breaks: 0 };
+      let singleDocBuffer = null;
+
+      for (let i = 0; i < docxFiles.length; i++) {
+        const file = docxFiles[i];
+        try {
+          const { outBuffer, stats } = await transformSingleDocx(file, options);
+          successCount++;
+
+          totalStats.headings += stats.headings;
+          totalStats.bodyRuns += stats.bodyRuns;
+          totalStats.images += stats.images;
+          totalStats.tables += stats.tables;
+          totalStats.breaks += stats.breaks;
+
+          let safeName = file.name.replace(/\.docx$/i, "_已排版.docx");
+          let counter = 1;
+          while (usedNames.has(safeName)) {
+            safeName = file.name.replace(/\.docx$/i, `_已排版(${counter++}).docx`);
+          }
+          usedNames.add(safeName);
+
+          if (docxFiles.length === 1) {
+            singleDocBuffer = outBuffer;
+            finalFilename = safeName;
+          } else {
+            batchZip.file(safeName, outBuffer);
+          }
+
+          logBox.textContent += `✔ [${i + 1}/${docxFiles.length}] ${file.name} -> 标题:${stats.headings} | 正文片段:${stats.bodyRuns} | 图片:${stats.images} | 表格:${stats.tables}\n`;
+        } catch (err) {
+          logBox.textContent += `✘ [${i + 1}/${docxFiles.length}] ${file.name} 失败：${err.message}\n`;
+        }
+
+        const pct = Math.round(((i + 1) / docxFiles.length) * 100);
+        progressFill.style.width = `${pct}%`;
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+
+      if (successCount === 0) {
+        logBox.textContent += `\n❌ 所有文件均处理失败，请检查文件是否损坏或加密。`;
+        return;
+      }
+
+      if (docxFiles.length === 1 && singleDocBuffer) {
+        finalBlob = new Blob([singleDocBuffer], {
+          type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        });
+        downloadBtn.textContent = `下载排版后的文档（${finalFilename}）`;
+      } else {
+        logBox.textContent += `\n正在内存中生成批量 ZIP 压缩包...`;
+        finalBlob = await batchZip.generateAsync({
+          type: "blob",
+          compression: "DEFLATE",
+          compressionOptions: { level: 6 }
+        });
+        const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+        finalFilename = `OneNote_批量已排版_${dateTag}.zip`;
+        downloadBtn.textContent = `打包下载全部 ${successCount} 个已排版文档（${finalFilename}）`;
+      }
+
+      logBox.textContent +=
+        `\n==============================\n` +
+        `🎉 批处理完成！成功 ${successCount}/${docxFiles.length} 份文档\n` +
+        `• 累计转换「标题 1」并段前分页：${totalStats.headings} 处\n` +
+        `• 累计统一为「${options.targetFont} ${options.bodyPtValue}磅」的正文片段：${totalStats.bodyRuns} 处\n` +
+        `• 累计缩放页面等宽大图：${totalStats.images} 张\n` +
+        `• 累计添加 0.5 磅全框线表格：${totalStats.tables} 个`;
+
+      downloadBtn.style.display = "block";
+    }
+  </script>
+</body>
+</html>
