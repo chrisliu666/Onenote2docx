@@ -4,6 +4,8 @@
 
 > 所有解析、排版重构与 ZIP 打包均在浏览器内存中完成，断网可用，**零数据外传**。
 
+在线网址：https://chrisliu666.github.io/Onenote2gooddocx/
+
 ## 功能特性
 
 | 功能 | 说明 |
