@@ -93,6 +93,10 @@ A：请确认输入的是未加密的标准 `.docx`（非 `.doc`、非 OneNote �
 **Q：如何保留原始文件？**
 A：工具不会修改输入文件，输出始终以 `_已排版.docx` 新文件形式生成。
 
-## License
+## ☕ 支持独立开发
 
-MIT
+如果你觉得我的项目对你有帮助，
+欢迎请我喝杯咖啡，支持后续开发。
+
+[❤️ 支持我的开发工作 https://afdian.com/a/chrisliu666](https://afdian.com/a/chrisliu666)
+
