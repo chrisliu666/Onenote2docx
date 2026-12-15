@@ -415,36 +415,161 @@
       return el;
     }
 
-    function getOrCreateChild(doc, parent, tagName) {
-      let child = parent.getElementsByTagNameNS(W_NS, tagName)[0];
+    // OOXML 子元素顺序（ECMA-376）：插入/查找子节点必须按此顺序，否则 Word 可能忽略属性
+    const P_PR_ORDER = [
+      "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl",
+      "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens",
+      "kinsoku", "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN",
+      "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing",
+      "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment",
+      "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange"
+    ];
+    const R_PR_ORDER = [
+      "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike",
+      "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden",
+      "color", "spacing", "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect",
+      "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout",
+      "specVanish", "oMath", "rPrChange"
+    ];
+    const STYLE_PPR_ORDER = P_PR_ORDER;
+    const TBLPR_ORDER = [
+      "tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize",
+      "tblStyleColBandSize", "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders",
+      "shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption", "tblDescription", "tblPrChange"
+    ];
+    const TC_PR_ORDER = [
+      "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap",
+      "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark", "headers", "cellIns",
+      "cellDel", "cellMerge", "tcPrChange"
+    ];
+    const STYLE_ORDER = [
+      "name", "aliases", "basedOn", "next", "link", "autoRedefine", "hidden", "uiPriority",
+      "semiHidden", "unhideWhenUsed", "qFormat", "locked", "personal", "personalCompose",
+      "personalReply", "rsid", "pPr", "rPr", "tblPr", "trPr", "tcPr", "tblStylePr", "stylePrChange"
+    ];
+
+    function elementChildren(parent) {
+      return Array.from(parent.childNodes).filter(n => n.nodeType === 1);
+    }
+
+    function insertChildInOrder(parent, child, orderList) {
+      const name = child.localName;
+      const idx = orderList.indexOf(name);
+      if (idx === -1) {
+        parent.appendChild(child);
+        return child;
+      }
+      for (const existing of elementChildren(parent)) {
+        const eidx = orderList.indexOf(existing.localName);
+        if (eidx === -1 || eidx > idx) {
+          parent.insertBefore(child, existing);
+          return child;
+        }
+      }
+      parent.appendChild(child);
+      return child;
+    }
+
+    function getOrCreateChild(doc, parent, tagName, orderList = null) {
+      let child = null;
+      for (const el of elementChildren(parent)) {
+        if (el.localName === tagName && el.namespaceURI === W_NS) {
+          child = el;
+          break;
+        }
+      }
       if (!child) {
         child = createWEl(doc, tagName);
-        parent.insertBefore(child, parent.firstChild);
+        if (orderList) insertChildInOrder(parent, child, orderList);
+        else parent.insertBefore(child, parent.firstChild);
       }
       return child;
     }
 
+    function getParagraphStyleVal(p) {
+      for (const el of elementChildren(p)) {
+        if (el.localName !== "pPr") continue;
+        for (const c of elementChildren(el)) {
+          if (c.localName === "pStyle") return c.getAttributeNS(W_NS, "val") || "";
+        }
+      }
+      return "";
+    }
+
+    function collectHeadingStyleIds(stylesDoc) {
+      const ids = new Set();
+      if (!stylesDoc) {
+        ids.add("Heading1");
+        return ids;
+      }
+      for (const s of elementChildren(stylesDoc.documentElement)) {
+        if (s.localName !== "style") continue;
+        const type = s.getAttributeNS(W_NS, "type");
+        if (type && type !== "paragraph") continue;
+        const sid = s.getAttributeNS(W_NS, "styleId") || "";
+        let name = "";
+        for (const c of elementChildren(s)) {
+          if (c.localName === "name") {
+            name = c.getAttributeNS(W_NS, "val") || "";
+            break;
+          }
+        }
+        if (/^Heading[1-9]/i.test(sid) ||
+            /^heading\s*[1-9]/i.test(name) || /^标题\s*[1-9]/.test(name)) {
+          if (sid) ids.add(sid);
+        }
+      }
+      // 兜底：工具写入的标题样式
+      ids.add("Heading1");
+      return ids;
+    }
+
     function ensureHeading1Style(stylesDoc) {
-      const stylesRoot = stylesDoc.documentElement;
-      let style = Array.from(stylesDoc.getElementsByTagNameNS(W_NS, "style"))
-        .find(s => s.getAttributeNS(W_NS, "styleId") === "Heading1");
+      // 若已有「标题 1」样式则复用，避免重复 heading 1
+      let style = null;
+      let existingId = null;
+      for (const s of elementChildren(stylesDoc.documentElement)) {
+        if (s.localName !== "style") continue;
+        if (s.getAttributeNS(W_NS, "type") !== "paragraph") continue;
+        const sid = s.getAttributeNS(W_NS, "styleId") || "";
+        let name = "";
+        for (const c of elementChildren(s)) {
+          if (c.localName === "name") {
+            name = c.getAttributeNS(W_NS, "val") || "";
+            break;
+          }
+        }
+        if (/^Heading1$/i.test(sid) ||
+            /^heading\s*1$/i.test(name) || /^标题\s*1$/.test(name)) {
+          style = s;
+          existingId = sid;
+          break;
+        }
+      }
 
       if (!style) {
         style = createWEl(stylesDoc, "style", { type: "paragraph", styleId: "Heading1" });
-        style.appendChild(createWEl(stylesDoc, "name", { val: "heading 1" }));
-        style.appendChild(createWEl(stylesDoc, "basedOn", { val: "Normal" }));
-        style.appendChild(createWEl(stylesDoc, "next", { val: "Normal" }));
-        style.appendChild(createWEl(stylesDoc, "qFormat"));
-        stylesRoot.appendChild(style);
+        insertChildInOrder(style, createWEl(stylesDoc, "name", { val: "heading 1" }), STYLE_ORDER);
+        insertChildInOrder(style, createWEl(stylesDoc, "basedOn", { val: "Normal" }), STYLE_ORDER);
+        insertChildInOrder(style, createWEl(stylesDoc, "next", { val: "Normal" }), STYLE_ORDER);
+        insertChildInOrder(style, createWEl(stylesDoc, "qFormat"), STYLE_ORDER);
+        stylesDoc.documentElement.appendChild(style);
+        existingId = "Heading1";
       }
 
-      const pPr = getOrCreateChild(stylesDoc, style, "pPr");
-      if (!pPr.getElementsByTagNameNS(W_NS, "keepNext")[0]) pPr.appendChild(createWEl(stylesDoc, "keepNext"));
-      if (!pPr.getElementsByTagNameNS(W_NS, "keepLines")[0]) pPr.appendChild(createWEl(stylesDoc, "keepLines"));
-      if (!pPr.getElementsByTagNameNS(W_NS, "pageBreakBefore")[0]) pPr.appendChild(createWEl(stylesDoc, "pageBreakBefore"));
+      const pPr = getOrCreateChild(stylesDoc, style, "pPr", STYLE_PPR_ORDER);
+      if (!elementChildren(pPr).some(el => el.localName === "keepNext")) {
+        insertChildInOrder(pPr, createWEl(stylesDoc, "keepNext"), STYLE_PPR_ORDER);
+      }
+      if (!elementChildren(pPr).some(el => el.localName === "keepLines")) {
+        insertChildInOrder(pPr, createWEl(stylesDoc, "keepLines"), STYLE_PPR_ORDER);
+      }
+      // 注意：不在样式上加 pageBreakBefore，分页只加在命中的标题段落上，
+      // 否则已有子标题（style 1）也会被强制分页。
 
-      const outlineLvl = getOrCreateChild(stylesDoc, pPr, "outlineLvl");
+      const outlineLvl = getOrCreateChild(stylesDoc, pPr, "outlineLvl", STYLE_PPR_ORDER);
       outlineLvl.setAttributeNS(W_NS, "w:val", "0");
+      return existingId;
     }
 
     function updateNormalStyleFont(stylesDoc, targetFont, bodyHalfPt) {
@@ -452,16 +577,16 @@
       if (docDefaults) {
         const rPrDefault = docDefaults.getElementsByTagNameNS(W_NS, "rPrDefault")[0];
         if (rPrDefault) {
-          const rPr = getOrCreateChild(stylesDoc, rPrDefault, "rPr");
-          const rFonts = getOrCreateChild(stylesDoc, rPr, "rFonts");
+          const rPr = getOrCreateChild(stylesDoc, rPrDefault, "rPr", R_PR_ORDER);
+          const rFonts = getOrCreateChild(stylesDoc, rPr, "rFonts", R_PR_ORDER);
           rFonts.setAttributeNS(W_NS, "w:eastAsia", targetFont);
           rFonts.setAttributeNS(W_NS, "w:ascii", targetFont);
           rFonts.setAttributeNS(W_NS, "w:hAnsi", targetFont);
           rFonts.setAttributeNS(W_NS, "w:cs", targetFont);
 
-          const sz = getOrCreateChild(stylesDoc, rPr, "sz");
+          const sz = getOrCreateChild(stylesDoc, rPr, "sz", R_PR_ORDER);
           sz.setAttributeNS(W_NS, "w:val", bodyHalfPt);
-          const szCs = getOrCreateChild(stylesDoc, rPr, "szCs");
+          const szCs = getOrCreateChild(stylesDoc, rPr, "szCs", R_PR_ORDER);
           szCs.setAttributeNS(W_NS, "w:val", bodyHalfPt);
         }
       }
@@ -469,29 +594,29 @@
       const normalStyle = Array.from(stylesDoc.getElementsByTagNameNS(W_NS, "style"))
         .find(s => s.getAttributeNS(W_NS, "styleId") === "Normal");
       if (normalStyle) {
-        const rPr = getOrCreateChild(stylesDoc, normalStyle, "rPr");
-        const rFonts = getOrCreateChild(stylesDoc, rPr, "rFonts");
+        const rPr = getOrCreateChild(stylesDoc, normalStyle, "rPr", R_PR_ORDER);
+        const rFonts = getOrCreateChild(stylesDoc, rPr, "rFonts", R_PR_ORDER);
         rFonts.setAttributeNS(W_NS, "w:eastAsia", targetFont);
         rFonts.setAttributeNS(W_NS, "w:ascii", targetFont);
         rFonts.setAttributeNS(W_NS, "w:hAnsi", targetFont);
         rFonts.setAttributeNS(W_NS, "w:cs", targetFont);
 
-        const sz = getOrCreateChild(stylesDoc, rPr, "sz");
+        const sz = getOrCreateChild(stylesDoc, rPr, "sz", R_PR_ORDER);
         sz.setAttributeNS(W_NS, "w:val", bodyHalfPt);
-        const szCs = getOrCreateChild(stylesDoc, rPr, "szCs");
+        const szCs = getOrCreateChild(stylesDoc, rPr, "szCs", R_PR_ORDER);
         szCs.setAttributeNS(W_NS, "w:val", bodyHalfPt);
       }
     }
 
     function setParagraphCenteredAndKeepLines(xmlDoc, p) {
-      const pPr = getOrCreateChild(xmlDoc, p, "pPr");
-      const jc = getOrCreateChild(xmlDoc, pPr, "jc");
+      const pPr = getOrCreateChild(xmlDoc, p, "pPr", P_PR_ORDER);
+      const jc = getOrCreateChild(xmlDoc, pPr, "jc", P_PR_ORDER);
       jc.setAttributeNS(W_NS, "w:val", "center");
-      if (!pPr.getElementsByTagNameNS(W_NS, "keepLines")[0]) {
-        pPr.appendChild(createWEl(xmlDoc, "keepLines"));
+      if (!elementChildren(pPr).some(el => el.localName === "keepLines")) {
+        insertChildInOrder(pPr, createWEl(xmlDoc, "keepLines"), P_PR_ORDER);
       }
       // 压掉段前后距，尽量与标题挤在同一页
-      const spacing = getOrCreateChild(xmlDoc, pPr, "spacing");
+      const spacing = getOrCreateChild(xmlDoc, pPr, "spacing", P_PR_ORDER);
       spacing.setAttributeNS(W_NS, "w:before", "0");
       spacing.setAttributeNS(W_NS, "w:after", "0");
     }
@@ -515,8 +640,8 @@
       let p = ext.parentNode;
       while (p && p.localName !== "p") p = p.parentNode;
       if (!p) return;
-      const pPr = getOrCreateChild(xmlDoc, p, "pPr");
-      const spacing = getOrCreateChild(xmlDoc, pPr, "spacing");
+      const pPr = getOrCreateChild(xmlDoc, p, "pPr", P_PR_ORDER);
+      const spacing = getOrCreateChild(xmlDoc, pPr, "spacing", P_PR_ORDER);
       spacing.setAttributeNS(W_NS, "w:before", "0");
       spacing.setAttributeNS(W_NS, "w:after", "0");
     }
@@ -533,12 +658,19 @@
       const xmlDoc = parser.parseFromString(docXmlStr, "application/xml");
 
       const stylesFile = zip.file("word/styles.xml");
+      let headingStyleIds = new Set(["Heading1"]);
+      let convertHeadingStyleId = "Heading1";
       if (stylesFile) {
         const stylesStr = await stylesFile.async("string");
         const stylesDoc = parser.parseFromString(stylesStr, "application/xml");
-        ensureHeading1Style(stylesDoc);
+        const usedHeadingId = ensureHeading1Style(stylesDoc);
         updateNormalStyleFont(stylesDoc, options.targetFont, options.bodyHalfPt);
         zip.file("word/styles.xml", new XMLSerializer().serializeToString(stylesDoc));
+        headingStyleIds = collectHeadingStyleIds(stylesDoc);
+        if (usedHeadingId) {
+          headingStyleIds.add(usedHeadingId);
+          convertHeadingStyleId = usedHeadingId;
+        }
       }
 
       const sectPr = xmlDoc.getElementsByTagNameNS(W_NS, "sectPr")[0];
@@ -565,59 +697,175 @@
       });
 
       const paragraphs = Array.from(xmlDoc.getElementsByTagNameNS(W_NS, "p"));
+
+      // —— 第 1 遍：收集段落格式，区分标题候选 / 正文 ——
+      // 标题候选：已有标题样式、命中识别字号、或字号大于正文的短标题行。
+      // 同一字号视为同一类标题；文档里最先出现的那类 → 标题 1（导航）。
+      const paraMeta = []; // { p, styleVal, isHeadingStyle, paraSz, runInfo }
+      const nonTitleRunSzCount = new Map();
+      const nonTitleStyleCount = new Map();
+
       paragraphs.forEach(p => {
         const textContent = p.textContent.trim();
+        const styleVal = getParagraphStyleVal(p);
+        const isHeadingStyle = styleVal && headingStyleIds.has(styleVal);
         const runs = Array.from(p.getElementsByTagNameNS(W_NS, "r"));
-        let isTargetHeading = false;
+        const runInfo = [];
+        const szCount = new Map();
 
         runs.forEach(r => {
-          const rPr = r.getElementsByTagNameNS(W_NS, "rPr")[0];
-          if (!rPr) return;
-          const szEl = rPr.getElementsByTagNameNS(W_NS, "sz")[0];
-          const szCsEl = rPr.getElementsByTagNameNS(W_NS, "szCs")[0];
-          const szVal = szEl?.getAttributeNS(W_NS, "val") || szCsEl?.getAttributeNS(W_NS, "val");
-
-          if (szVal === options.titleHalfPt && textContent.length > 0) {
-            isTargetHeading = true;
+          const rPr = elementChildren(r).find(el => el.localName === "rPr");
+          const szEl = rPr ? elementChildren(rPr).find(el => el.localName === "sz") : null;
+          const szCsEl = rPr ? elementChildren(rPr).find(el => el.localName === "szCs") : null;
+          const szVal = (szEl && szEl.getAttributeNS(W_NS, "val"))
+            || (szCsEl && szCsEl.getAttributeNS(W_NS, "val"))
+            || "";
+          const hasText = Array.from(r.getElementsByTagNameNS(W_NS, "t")).some(t => (t.textContent || "").length > 0);
+          runInfo.push({ r, szVal, hasText });
+          if (hasText && szVal) {
+            szCount.set(szVal, (szCount.get(szVal) || 0) + 1);
           }
         });
 
-        if (isTargetHeading) {
-          const pPr = getOrCreateChild(xmlDoc, p, "pPr");
-          const pStyle = getOrCreateChild(xmlDoc, pPr, "pStyle");
-          pStyle.setAttributeNS(W_NS, "w:val", "Heading1");
+        // 段落主字号：出现最多的 run 字号
+        let paraSz = "";
+        let paraSzCount = 0;
+        szCount.forEach((cnt, sz) => {
+          if (cnt > paraSzCount) {
+            paraSzCount = cnt;
+            paraSz = sz;
+          }
+        });
 
-          if (!pPr.getElementsByTagNameNS(W_NS, "pageBreakBefore")[0]) {
-            pPr.appendChild(createWEl(xmlDoc, "pageBreakBefore"));
+        const meta = { p, textContent, styleVal, isHeadingStyle, paraSz, runInfo };
+        paraMeta.push(meta);
+
+        // 先按「非标题样式」统计正文主格式，稍后再用字号筛标题
+        if (!isHeadingStyle && textContent) {
+          runInfo.forEach(info => {
+            if (!info.hasText || !info.szVal) return;
+            nonTitleRunSzCount.set(info.szVal, (nonTitleRunSzCount.get(info.szVal) || 0) + 1);
+          });
+          if (styleVal) {
+            nonTitleStyleCount.set(styleVal, (nonTitleStyleCount.get(styleVal) || 0) + 1);
           }
-          if (!pPr.getElementsByTagNameNS(W_NS, "keepNext")[0]) {
-            pPr.appendChild(createWEl(xmlDoc, "keepNext"));
+        }
+      });
+
+      // 出现最多的字号 = 需要统一的正文格式
+      let dominantBodySz = "";
+      let dominantCount = 0;
+      nonTitleRunSzCount.forEach((cnt, sz) => {
+        if (cnt > dominantCount) {
+          dominantCount = cnt;
+          dominantBodySz = sz;
+        }
+      });
+
+      // 正文段落样式（用于把非第一类标题改回正文样式，视觉不变但不进导航）
+      let bodyStyleVal = "a3";
+      let bodyStyleCount = 0;
+      nonTitleStyleCount.forEach((cnt, sid) => {
+        if (cnt > bodyStyleCount) {
+          bodyStyleCount = cnt;
+          bodyStyleVal = sid;
+        }
+      });
+
+      const titleHalfPtNum = parseInt(options.titleHalfPt, 10) || 0;
+      const bodySzNum = parseInt(dominantBodySz, 10) || 0;
+
+      function isTitleCandidate(meta) {
+        if (!meta.textContent) return false;
+        if (meta.isHeadingStyle) return true;
+        const szNum = parseInt(meta.paraSz, 10) || 0;
+        if (meta.paraSz && meta.paraSz === options.titleHalfPt) return true;
+        if (szNum && titleHalfPtNum && szNum >= titleHalfPtNum) return true;
+        // 比正文明显大的短行，也视为标题（如日期周标题）
+        if (szNum && bodySzNum && szNum > bodySzNum && meta.textContent.length <= 40) return true;
+        return false;
+      }
+
+      // 按字号聚类标题候选；文档顺序里第一类「同类型」标题 → 标题 1
+      // 同类型指：同类字号在文中多次出现（避免把单行强调误判成标题 1）
+      const titleSzCount = new Map();
+      const titleSzOrder = [];
+      paraMeta.forEach(meta => {
+        if (!isTitleCandidate(meta)) return;
+        const key = meta.paraSz || options.titleHalfPt;
+        if (!titleSzCount.has(key)) titleSzOrder.push(key);
+        titleSzCount.set(key, (titleSzCount.get(key) || 0) + 1);
+      });
+
+      let primaryTitleSz = "";
+      for (const sz of titleSzOrder) {
+        if ((titleSzCount.get(sz) || 0) >= 2) {
+          primaryTitleSz = sz;
+          break;
+        }
+      }
+      if (!primaryTitleSz && titleSzOrder.length) {
+        primaryTitleSz = titleSzOrder[0];
+      }
+
+      // —— 第 2 遍：第一类标题 → 标题 1；其它标题保持原格式且不进导航；正文只改主格式 ——
+      paraMeta.forEach(meta => {
+        const { p, textContent, isHeadingStyle, paraSz, runInfo } = meta;
+        const isTitle = isTitleCandidate(meta);
+        const isPrimaryTitle = isTitle && paraSz === primaryTitleSz;
+
+        if (isPrimaryTitle) {
+          const pPr = getOrCreateChild(xmlDoc, p, "pPr", P_PR_ORDER);
+          const pStyle = getOrCreateChild(xmlDoc, pPr, "pStyle", P_PR_ORDER);
+          pStyle.setAttributeNS(W_NS, "w:val", convertHeadingStyleId);
+
+          if (!elementChildren(pPr).some(el => el.localName === "pageBreakBefore")) {
+            insertChildInOrder(pPr, createWEl(xmlDoc, "pageBreakBefore"), P_PR_ORDER);
           }
-          const outlineLvl = getOrCreateChild(xmlDoc, pPr, "outlineLvl");
+          if (!elementChildren(pPr).some(el => el.localName === "keepNext")) {
+            insertChildInOrder(pPr, createWEl(xmlDoc, "keepNext"), P_PR_ORDER);
+          }
+          const outlineLvl = getOrCreateChild(xmlDoc, pPr, "outlineLvl", P_PR_ORDER);
           outlineLvl.setAttributeNS(W_NS, "w:val", "0");
 
           stats.headings++;
-        } else {
-          runs.forEach(r => {
-            const hasText = r.getElementsByTagNameNS(W_NS, "t").length > 0;
-            if (!hasText) return;
-
-            const rPr = getOrCreateChild(xmlDoc, r, "rPr");
-            const rFonts = getOrCreateChild(xmlDoc, rPr, "rFonts");
-            rFonts.setAttributeNS(W_NS, "w:eastAsia", options.targetFont);
-            rFonts.setAttributeNS(W_NS, "w:ascii", options.targetFont);
-            rFonts.setAttributeNS(W_NS, "w:hAnsi", options.targetFont);
-            rFonts.setAttributeNS(W_NS, "w:cs", options.targetFont);
-
-            const sz = getOrCreateChild(xmlDoc, rPr, "sz");
-            sz.setAttributeNS(W_NS, "w:val", options.bodyHalfPt);
-
-            const szCs = getOrCreateChild(xmlDoc, rPr, "szCs");
-            szCs.setAttributeNS(W_NS, "w:val", options.bodyHalfPt);
-
-            stats.bodyRuns++;
-          });
+          return;
         }
+
+        // 其它标题：保持原字体格式；去掉标题样式，避免进「标题 1」导航
+        if (isTitle || isHeadingStyle) {
+          if (isHeadingStyle || getParagraphStyleVal(p)) {
+            const pPr = getOrCreateChild(xmlDoc, p, "pPr", P_PR_ORDER);
+            const pStyle = getOrCreateChild(xmlDoc, pPr, "pStyle", P_PR_ORDER);
+            pStyle.setAttributeNS(W_NS, "w:val", bodyStyleVal);
+            const outlineLvl = elementChildren(pPr).find(el => el.localName === "outlineLvl");
+            if (outlineLvl) pPr.removeChild(outlineLvl);
+          }
+          return;
+        }
+
+        // 正文：只改与“最多同种格式”一致的片段，其余（日期、特殊强调等）保持原样
+        if (!dominantBodySz || !textContent) return;
+
+        runInfo.forEach(({ r, szVal, hasText }) => {
+          if (!hasText) return;
+          if (szVal !== dominantBodySz) return;
+
+          const rPr = getOrCreateChild(xmlDoc, r, "rPr", R_PR_ORDER);
+          const rFonts = getOrCreateChild(xmlDoc, rPr, "rFonts", R_PR_ORDER);
+          rFonts.setAttributeNS(W_NS, "w:eastAsia", options.targetFont);
+          rFonts.setAttributeNS(W_NS, "w:ascii", options.targetFont);
+          rFonts.setAttributeNS(W_NS, "w:hAnsi", options.targetFont);
+          rFonts.setAttributeNS(W_NS, "w:cs", options.targetFont);
+
+          const sz = getOrCreateChild(xmlDoc, rPr, "sz", R_PR_ORDER);
+          sz.setAttributeNS(W_NS, "w:val", options.bodyHalfPt);
+
+          const szCs = getOrCreateChild(xmlDoc, rPr, "szCs", R_PR_ORDER);
+          szCs.setAttributeNS(W_NS, "w:val", options.bodyHalfPt);
+
+          stats.bodyRuns++;
+        });
       });
 
       const firstImageAfterHeadingExtents = new Map(); // ext -> 与标题同页的最大高度 EMU
@@ -645,9 +893,9 @@
         for (const node of children) {
           if (node.localName !== "p") continue;
 
-          const isH1 = Array.from(node.getElementsByTagNameNS(W_NS, "pStyle")).some(
-            st => st.getAttributeNS(W_NS, "val") === "Heading1"
-          );
+          const styleVal = getParagraphStyleVal(node);
+          // 只把「第一类标题」当作页级标题，用于标题后首图同页
+          const isH1 = styleVal === convertHeadingStyleId;
           const hasDrawing = node.getElementsByTagNameNS(W_NS, "drawing").length > 0;
           const hasPict = node.getElementsByTagNameNS(W_NS, "pict").length > 0;
           const hasImg = hasDrawing || hasPict;
@@ -675,9 +923,9 @@
 
               // 标题 keepNext → 日期/时间 keepNext → 图，尽量挤在同一页
               metaParagraphsToKeepNext.forEach(mp => {
-                const pPr = getOrCreateChild(xmlDoc, mp, "pPr");
-                if (!pPr.getElementsByTagNameNS(W_NS, "keepNext")[0]) {
-                  pPr.appendChild(createWEl(xmlDoc, "keepNext"));
+                const pPr = getOrCreateChild(xmlDoc, mp, "pPr", P_PR_ORDER);
+                if (!elementChildren(pPr).some(el => el.localName === "keepNext")) {
+                  insertChildInOrder(pPr, createWEl(xmlDoc, "keepNext"), P_PR_ORDER);
                 }
               });
 
@@ -722,8 +970,8 @@
             prev.getElementsByTagNameNS(W_NS, "drawing").length > 0 ||
             prev.getElementsByTagNameNS(W_NS, "pict").length > 0
           );
-          const nextIsHeading = next && Array.from(next.getElementsByTagNameNS(W_NS, "pStyle"))
-            .some(st => st.getAttributeNS(W_NS, "val") === "Heading1");
+          const nextIsHeading = next && next.localName === "p" &&
+            getParagraphStyleVal(next) === convertHeadingStyleId;
 
           if (!prev || prevIsTable || prevIsEmptyP || prevHasImg || nextIsHeading) {
             body.removeChild(node);
@@ -735,7 +983,19 @@
       // 一页内最大图高：再留一点段落行高/间距，避免刚好顶满被挤到下一页
       const onePageImgMaxEmu = Math.max(contentHeightEmu - Math.round(10 * 12700), Math.round(contentHeightEmu * 0.92));
 
+      function ancestorLocalName(node, name) {
+        let n = node;
+        while (n && n.nodeType === 1) {
+          if (n.localName === name) return n;
+          n = n.parentNode;
+        }
+        return null;
+      }
+
       extents.forEach(ext => {
+        // 表格内图片保持原尺寸：整页等宽会把单元格图撑爆，破坏表格版式
+        if (ancestorLocalName(ext, "tbl")) return;
+
         const cx = parseInt(ext.getAttribute("cx") || "0", 10);
         const cy = parseInt(ext.getAttribute("cy") || "0", 10);
         if (cx <= 0 || cy <= 0) return;
@@ -808,26 +1068,48 @@
 
       const tables = Array.from(xmlDoc.getElementsByTagNameNS(W_NS, "tbl"));
       const borderSides = ["top", "left", "bottom", "right", "insideH", "insideV"];
+      const cellBorderSides = ["top", "left", "bottom", "right"];
+      function makeBorder(doc, tag) {
+        return createWEl(doc, tag, {
+          val: "single",
+          sz: "4",
+          space: "0",
+          color: "000000"
+        });
+      }
+
       tables.forEach(tbl => {
-        const tblPr = getOrCreateChild(xmlDoc, tbl, "tblPr");
-        const oldBorders = tblPr.getElementsByTagNameNS(W_NS, "tblBorders")[0];
+        const tblPr = getOrCreateChild(xmlDoc, tbl, "tblPr", TBLPR_ORDER);
+        const oldBorders = elementChildren(tblPr).find(el => el.localName === "tblBorders");
         if (oldBorders) tblPr.removeChild(oldBorders);
 
         const tblBorders = createWEl(xmlDoc, "tblBorders");
         borderSides.forEach(side => {
-          tblBorders.appendChild(createWEl(xmlDoc, side, {
-            val: "single",
-            sz: "4",
-            space: "0",
-            color: "000000"
-          }));
+          tblBorders.appendChild(makeBorder(xmlDoc, side));
         });
-        tblPr.appendChild(tblBorders);
+        insertChildInOrder(tblPr, tblBorders, TBLPR_ORDER);
+
+        // 单元格边框必须一起改：否则灰色单元格边框会盖住表框，出现混用
+        Array.from(tbl.getElementsByTagNameNS(W_NS, "tc")).forEach(tc => {
+          const tcPr = getOrCreateChild(xmlDoc, tc, "tcPr", TC_PR_ORDER);
+          const oldTcBorders = elementChildren(tcPr).find(el => el.localName === "tcBorders");
+          if (oldTcBorders) tcPr.removeChild(oldTcBorders);
+          const tcBorders = createWEl(xmlDoc, "tcBorders");
+          cellBorderSides.forEach(side => {
+            tcBorders.appendChild(makeBorder(xmlDoc, side));
+          });
+          insertChildInOrder(tcPr, tcBorders, TC_PR_ORDER);
+        });
+
         stats.tables++;
       });
 
       zip.file("word/document.xml", new XMLSerializer().serializeToString(xmlDoc));
-      const outBuffer = await zip.generateAsync({ type: "arraybuffer" });
+      const outBuffer = await zip.generateAsync({
+        type: "arraybuffer",
+        compression: "DEFLATE",
+        compressionOptions: { level: 6 }
+      });
       return { outBuffer, stats };
     }
 
